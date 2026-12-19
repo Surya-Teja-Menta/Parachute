@@ -20,6 +20,7 @@ class Frame:
     scale: float  # sent_pixels / real_pixels; real = sent / scale
     masked: int  # how many regions were blacked out
     sha256: str
+    media_type: str = "image/png"
 
 
 def mask(img: Image.Image, windows: list[WindowInfo], exclude: tuple[str, ...]) -> tuple[Image.Image, int]:
@@ -42,16 +43,24 @@ def mask(img: Image.Image, windows: list[WindowInfo], exclude: tuple[str, ...]) 
     return out, n
 
 
-def encode(img: Image.Image, max_side: int = 1280, masked: int = 0) -> Frame:
+def encode(img: Image.Image, max_side: int = 1024, masked: int = 0, fmt: str = "jpeg", quality: int = 80) -> Frame:
+    """Downscale and compress a frame. JPEG is several times smaller and faster to
+    encode than PNG, which is most of the upload time on a screenshot-per-step loop."""
     scale = 1.0
     w, h = img.size
     if max(w, h) > max_side:
         scale = max_side / max(w, h)
-        img = img.resize((round(w * scale), round(h * scale)), Image.LANCZOS)
+        # BILINEAR via reducing_gap is much faster than LANCZOS and is plenty for UI text
+        img = img.resize((round(w * scale), round(h * scale)), Image.BILINEAR)
     buf = io.BytesIO()
-    img.save(buf, "PNG")
-    png = buf.getvalue()
-    return Frame(png, img.width, img.height, scale, masked, hashlib.sha256(png).hexdigest())
+    if fmt == "png":
+        img.save(buf, "PNG")
+        media = "image/png"
+    else:
+        img.convert("RGB").save(buf, "JPEG", quality=quality)
+        media = "image/jpeg"
+    data = buf.getvalue()
+    return Frame(data, img.width, img.height, scale, masked, hashlib.sha256(data).hexdigest(), media)
 
 
 def crop_around(img: Image.Image, x: int, y: int, radius: int = 120) -> bytes:

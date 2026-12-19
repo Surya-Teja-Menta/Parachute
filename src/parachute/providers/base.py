@@ -9,7 +9,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Protocol
 
 from ..redact import redact
@@ -20,8 +20,12 @@ class ProviderError(RuntimeError):
 
 
 class Provider(Protocol):
-    def decide(self, system: str, user_text: str, png: bytes | None) -> str:
+    def decide(self, system: str, user_text: str, image: bytes | None, media_type: str = "image/png") -> str:
         """Return the model's raw text reply."""
+        ...
+
+    def stream(self, system: str, user_text: str, image: bytes | None, media_type: str = "image/png") -> Iterator[str]:
+        """Yield the reply as it is generated (text chunks)."""
         ...
 
 
@@ -87,3 +91,56 @@ def read_key(key_env: str | None) -> str | None:
     if not v:
         raise ProviderError(f"environment variable {key_env} is not set")
     return v
+
+
+def post_stream(
+    url: str,
+    headers: dict[str, str],
+    body: dict,
+    timeout: float = 30.0,
+    retries: int = 1,
+    sleep: Callable[[float], None] = time.sleep,
+) -> Iterator[dict]:
+    """POST and yield each server-sent-event JSON payload.
+
+    Retries only before the first byte arrives: once a reply has started, part of
+    it may already have been acted on, so it can never be silently replayed.
+    ``timeout`` bounds every socket read, so a stalled stream fails instead of hanging.
+    """
+    data = json.dumps(body).encode()
+    resp = None
+    last = "unknown error"
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(
+            url, data=data, method="POST",
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream", **headers},
+        )
+        try:
+            resp = urllib.request.urlopen(req, timeout=timeout)
+            break
+        except urllib.error.HTTPError as e:
+            last = f"HTTP {e.code}: {redact(e.read(400).decode('utf-8', 'replace'))}"
+            if e.code not in _RETRY_STATUS:
+                raise ProviderError(last) from None
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            last = redact(f"network error: {getattr(e, 'reason', e)}")
+        if attempt < retries:
+            sleep(0.25 * 2**attempt)
+    if resp is None:
+        raise ProviderError(f"giving up after {retries + 1} attempts: {last}")
+    try:
+        for raw in resp:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                return
+            try:
+                yield json.loads(payload)
+            except json.JSONDecodeError:
+                raise ProviderError("provider sent a malformed stream event") from None
+    except (TimeoutError, OSError) as e:
+        raise ProviderError(redact(f"stream stalled or dropped: {type(e).__name__}")) from None
+    finally:
+        resp.close()

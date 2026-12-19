@@ -198,11 +198,9 @@ def test_focus_change_during_confirmation_voids_a_keyboard_approval(rig, start_a
 
 def test_stop_mid_typing_emits_at_most_one_more_chunk(rig, start_app, tmp_path):
     app = start_app()
-    calls = {"n": 0}
 
-    def probe():
-        calls["n"] += 1
-        return "test stop" if calls["n"] > 5 else None
+    def probe():  # the human hits stop once some characters have already landed in the app
+        return "test stop" if sum(e.startswith("key:") for e in app.events()) >= 4 else None
 
     stop = StopController(tmp_path / "STOP")
     stop.add_probe(probe)
@@ -213,8 +211,8 @@ def test_stop_mid_typing_emits_at_most_one_more_chunk(rig, start_app, tmp_path):
     typed = [e for e in app.events() if e.startswith("key:")]
     assert res.status == "stopped", res
     assert 0 < len(typed) < len(text)
-    # checks before the type action: top-of-loop, after-reply, batch, 1 more => stop fires on a chunk boundary
-    assert len(typed) % 4 == 0 and len(typed) <= 12, f"typed {len(typed)} chars"
+    # stop is checked between chunks, so at most one more chunk lands after the trigger
+    assert len(typed) % 4 == 0 and len(typed) <= 8, f"typed {len(typed)} chars"
 
 
 def test_stop_file_halts_before_any_input(rig, start_app, tmp_path):
@@ -260,10 +258,10 @@ def test_excluded_window_is_blacked_out_in_what_the_model_sees(rig, start_app, t
     from PIL import Image
 
     img = Image.open(io.BytesIO(provider.seen[0][1])).convert("RGB")
-    assert img.getpixel((500, 400)) == (0, 0, 0), "password manager region must be black"
+    assert sum(img.getpixel((500, 400))) < 15, "password manager region must be black (JPEG tolerance)"
     raw = backend.screenshot().getpixel((500, 400))
     assert raw[0] > 150, "...while the real screen there is red"
-    assert img.getpixel((300, 200)) != (0, 0, 0), "other windows are untouched"
+    assert sum(img.getpixel((300, 200))) > 60, "other windows are untouched"
     assert (next(frames.iterdir()).stat().st_mode & 0o777) == 0o600
 
 

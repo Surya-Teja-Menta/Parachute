@@ -64,7 +64,7 @@ def test_refusal_skips_the_rest_of_the_batch_and_tells_the_model(tmp_path):
     ag, b, prov, _ = mk(tmp_path, [batch, DONE])
     ag.run("open Inbox")
     assert acts(b) == [], "the harmless second action must not run after a refusal in the same batch"
-    assert "REFUSED" in prov.seen[1][0] and "1 later action(s) skipped" in prov.seen[1][0]
+    assert "REFUSED" in prov.seen[1][0] and "remaining actions in this reply were skipped" in prov.seen[1][0]
 
 
 def test_unknown_window_is_not_in_scope(tmp_path):

@@ -123,3 +123,24 @@ problems below are real despite that.
 * Freefall repository: https://github.com/walidboulanouar/freefall
 * ayautomate, "OpenAI Skydive Alternative: Freefall": https://www.ayautomate.com/blog/openai-skydive-alternative
 * BigGo Finance on Freefall's origin: https://finance.biggo.com/news/02daac63-9f31-4449-aeec-262ff6de9688
+
+
+## v0.2: speed, availability and ease of use
+
+The first release answered "is it safe?". The follow-up question was "is it
+fast, always up and easy enough that people actually use it?". Each item below
+is something a user would otherwise have to work around, and what changed.
+
+| Friction | v0.1 | v0.2 |
+|----------|------|------|
+| Waiting for the whole model reply before acting | yes | actions run as they stream in; policy per action |
+| Large lossless PNG frames, fixed sleep after each action | yes | 1024 px JPEG; adaptive settle that returns when the screen stops changing |
+| One provider outage ends the run | yes | ordered failover chain with a circuit breaker |
+| Many flags per run | yes | `init` writes a config; `parachute "task"`; recipes |
+| Prompts only in a terminal | yes | zenity/kdialog dialog from the hotkey daemon |
+| Stop needs you to bind a hotkey yourself | yes | daemon grabs ctrl+alt+Escape itself |
+| Scope is opt-in (forgetting `--app` = unrestricted) | yes | scoped to the starting window by default; refuses if unknown |
+
+What it does **not** claim: that it is as fast as Skydive's continuous
+audio/video stream (it is not), or any real-model latency number (`bench` uses a
+simulated model and says so).

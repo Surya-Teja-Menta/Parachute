@@ -66,7 +66,8 @@ def test_anthropic_wire_format(srv, monkeypatch):
     assert p.decide("SYS", "hello", b"png") == "hi!"
     path, headers, body = s.requests[0]
     assert path == "/v1/messages" and headers["X-Api-Key"] == "ak-1234567890" and headers["Anthropic-Version"] == "2023-06-01"
-    assert body["system"] == "SYS" and body["messages"][0]["content"][0]["type"] == "image"
+    assert body["system"][0]["text"] == "SYS" and body["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert body["messages"][0]["content"][0]["type"] == "image"
     assert body["max_tokens"] > 0
 
 

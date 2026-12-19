@@ -20,7 +20,7 @@ you ──► task (typed, or spoken via your own speech command)
                               hash-chained audit log ◄──────── kill switch checked before every primitive
 ```
 
-> **Status: v0.1, Linux/X11 only.** macOS and Windows are not implemented, and
+> **Status: v0.2, Linux/X11 only.** macOS and Windows are not implemented, and
 > that matters if you wanted a Skydive replacement today. Read
 > [What it does not do](#what-it-does-not-do-yet) before you try it, and
 > [docs/CRITIQUE.md](docs/CRITIQUE.md) for the reasoning behind every design choice.
@@ -58,13 +58,53 @@ git clone https://github.com/Surya-Teja-Menta/parachute && cd parachute
 python3 -m venv .venv && . .venv/bin/activate
 pip install -e ".[x11]"
 parachute doctor        # checks X11 + XTEST + a window manager
+parachute init          # finds your API keys / local Ollama and writes ~/.parachute/config.toml
 ```
 
 Requires Python 3.11+, an X11 session (not Wayland), and a vision-capable model.
 
+## Quick start (three commands)
+
+```bash
+parachute init                              # once: detects providers, asks for a model name
+parachute "scroll down 3"                   # instant, no model, no setup
+parachute "open the pricing page"           # acts only in the window you were in when you typed it
+parachute daemon                            # always-on: ctrl+alt+space = new task, ctrl+alt+Escape = stop
+```
+
+What `init` and the defaults do for you, so you do not have to:
+
+* **No flags.** Provider chain, speed settings and defaults live in `~/.parachute/config.toml`; flags still override.
+* **Scoped by default.** A run may only act in the window that was active when it started (`--scope any` opts out; `--app` overrides). If Parachute cannot tell which window that is, it refuses rather than running unrestricted.
+* **Recipes.** `parachute recipe add inbox "archive the top 5 emails"`, then `parachute @inbox`.
+* **Real dialogs.** From the daemon, confirmations appear as a zenity/kdialog popup (auto-deny on timeout), not a terminal prompt you cannot see.
+
+## Speed and availability
+
+| What | How | Evidence |
+|------|-----|----------|
+| **Acts while the model is still writing** | The reply is streamed (SSE). Each action is validated, policy-checked and executed the moment its closing brace arrives. The policy sees every action individually, so streaming changes *when*, never *whether*. | `tests/test_streaming.py`; `parachute bench` |
+| **Small frames** | Screenshots are downscaled to 1024 px and sent as JPEG q80 by default (`--frame-format png` for lossless). | e2e mask test, bench |
+| **No fixed sleeps** | After acting, it polls a tiny thumbnail and continues the moment the screen stops changing (max `--settle` seconds), reusing that capture as the next frame. | `tests/test_streaming.py` settle tests |
+| **Prompt caching** | The unchanging system prompt is marked cacheable on Anthropic. | wire-format test |
+| **Failover** | `--provider anthropic=M1,openai=M2,ollama=M3`: if one is down, slow or rate-limited the next answers. A circuit breaker skips a failing provider for 30 s so you do not wait on it every step; the chain is never fully unavailable (if every breaker is open, the oldest is retried). | `tests/test_failover.py` |
+| **Self-healing loops** | `listen` and `daemon` survive STT, provider and dialog failures with backoff; a stalled stream times out instead of hanging. | `tests/test_ease.py` |
+| **Per-step timings** | Every step logs capture, encode, time to first chunk, time to first action and total (`step_timing` in the audit log). | audit log |
+
+`parachute bench` measures Parachute's own overhead with a **simulated** model
+(it makes no claim about any real model's speed). With the defaults (800 ms to
+first token, 400 ms to write each of 4 actions, 250 ms to perform each) it
+shows the first action starting about 1.2 s sooner and the whole step finishing
+about 0.75 s sooner when streaming; for a one-action reply there is nothing to
+overlap and the two are equal.
+
+**Failover privacy:** when it fails over, your screenshot is sent to the next
+provider in your list. Only list providers you are willing to show your screen to.
+
 ## Use
 
 ```bash
+# Full control (everything below can also live in config.toml):
 # 1. Dry run is the default: decisions are logged, nothing is injected.
 parachute run "open the Downloads page in Firefox" \
   --provider anthropic --model <your-vision-model> --app firefox
@@ -80,14 +120,14 @@ parachute run "..." --live --provider ollama --model <your-local-vision-model> -
 parachute run "scroll down 10" --live
 parachute run "press ctrl+l" --live
 
-# Stop a running agent from anywhere. Bind this to a global hotkey.
+# Stop a running agent from anywhere (the daemon binds this to ctrl+alt+Escape for you).
 parachute stop
 
 # Verify a log; pass the head hash the run printed to detect a truncated tail.
 parachute audit verify ~/.parachute/runs/<file>.jsonl --head <hash>
 ```
 
-Model names are never hard-coded (they go stale): `--model` is required. API
+Model names are never hard-coded (they go stale): `init` asks you, or `--model` is required. API
 keys are read from an environment variable at call time (`--key-env NAME`,
 defaults `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`) and are never written anywhere.
 
@@ -160,7 +200,7 @@ Everything below is reproducible: `pip install -e ".[dev]" && pytest && parachut
 ## What it does not do (yet)
 
 * **macOS and Windows** (needs a backend: [`backends/base.py`](src/parachute/backends/base.py) is ~40 lines).
-* **Live video/audio streaming** (Skydive's speed trick): it is screenshot-per-step.
+* **Live video/audio streaming** (Skydive's speed trick): it is screenshot-per-step, made faster by streaming replies, small JPEG frames and adaptive settling (see above) but still slower than a continuous feed.
 * **Accessibility tree**, so targets are identified by the model's untrusted
   label; **password-field masking**; an **on-screen overlay**.
 * **Non-Latin typing** on X11 (clean error today).
@@ -175,13 +215,18 @@ src/parachute/
   actions.py     strict schema + validation of model output
   risk.py        deterministic classification (READ/EDIT/COMMIT/SYSTEM)
   policy.py      allow/confirm/deny, provenance, scope, budgets, fail-closed
-  agent.py       the loop; TOCTOU re-check; batching
+  agent.py       the streaming loop; TOCTOU re-check; per-step timings
+  actionstream.py  finds complete actions in a reply as it streams
+  settle.py      wait for the screen to stop changing
+  config.py setup.py  config.toml and `init`
+  daemon.py hotkeys.py  always-on hotkey mode (XGrabKey)
+  bench.py       simulated-model latency bench
   stop.py        kill switch (signals, stop file, takeover probes)
   audit.py       hash-chained log + verifier
-  confirm.py     TTY prompt with a crop of the real screen
+  confirm.py     TTY prompt (with a crop of the real screen) or zenity/kdialog dialog
   frame.py       masking, downscaling, crops
   backends/      base protocol, X11 (python-xlib/XTEST), mock
-  providers/     OpenAI-compatible, Anthropic, scripted (stdlib only)
+  providers/     OpenAI-compatible, Anthropic (both streaming), failover chain, scripted (stdlib only)
   evals/         red-team corpus + runner
   instant.py     model-free commands      stt.py  push-to-talk adapter
 docs/CRITIQUE.md   the research and critique this is built on

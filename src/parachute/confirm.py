@@ -80,3 +80,41 @@ class TTYConfirmer:
             print("timeout -> denied", file=self.out)
             return False
         return self.inp.readline().strip().lower() in ("y", "yes")
+
+
+class CommandConfirmer:
+    """A real dialog (zenity or kdialog) for when Parachute runs from a hotkey with no terminal.
+
+    The prompt text is passed as a single argv element and no shell is involved,
+    so nothing in a window title or action can inject a command. A closed,
+    timed-out or failed dialog is a denial.
+    """
+
+    def __init__(self, timeout: float = 60.0, runner=None, which=None) -> None:
+        import shutil
+        import subprocess
+
+        self.timeout = timeout
+        self._run = runner or subprocess.run
+        self._which = which or shutil.which
+
+    def _argv(self, text: str) -> list[str] | None:
+        if self._which("zenity"):
+            return ["zenity", "--question", "--title=Parachute: confirm action", f"--text={text}",
+                    f"--timeout={int(self.timeout)}", "--ok-label=Allow", "--cancel-label=Deny"]
+        if self._which("kdialog"):
+            return ["kdialog", "--title", "Parachute: confirm action", "--yesno", text]
+        return None
+
+    def ask(self, req: ConfirmRequest) -> bool:
+        a, d = req.action, req.decision
+        text = (f"Allow this action?\n\n{a.brief()}\n\nWindow: {req.window}\n"
+                f"Origin: {d.origin}\nWhy: {'; '.join(d.reasons) or 'policy'}")
+        argv = self._argv(text[:1500])
+        if argv is None:
+            return False
+        try:
+            r = self._run(argv, timeout=self.timeout + 5, capture_output=True, check=False)
+        except Exception:
+            return False
+        return r.returncode == 0

@@ -61,12 +61,16 @@ The policy has four outcomes per action (`allow`, `confirm`, `deny`, and
 | G9 | Windows you exclude are blacked out (whole rectangle) in every frame the model sees. | e2e mask test |
 | G10 | Screenshots never leave over cleartext `http://` to a non-loopback host; API keys are read from the environment at call time and scrubbed from errors and logs. | provider tests |
 | G11 | The agent stops on a runaway: action budget, time budget, or the same action repeated. | `test_budget_and_repeat_stop_the_run` |
+| G12 | Streaming does not weaken anything: every streamed action gets its own policy decision, a refusal or a declined confirmation skips the rest of that reply, the 5-action cap holds, and stop is checked on every chunk. | `tests/test_streaming.py`; mutants "streamed batch limit removed", "refused action does not stop the rest", "stop not checked while streaming" |
+| G13 | A live run never silently becomes unrestricted: with no `--app` it is limited to the window active at start, and if that cannot be determined it refuses. The config file cannot disable confirmations (unknown keys are errors). | `tests/test_ease.py`; mutants "live run with unknown window goes unrestricted", "config accepts unknown keys" |
+| G14 | Desktop confirmation is fail-closed: only an explicit "Allow" (exit 0) approves; timeout, close, error or a missing dialog tool deny. The prompt is passed as a single argv element, never through a shell. | `tests/test_ease.py`; mutant "desktop confirm treats timeout as yes" |
+| G15 | The daemon refuses a second task while one runs, and a failed run does not stop it from serving the next. | `tests/test_ease.py` (X11 end to end); mutant "daemon accepts a task while busy" |
 
 The policy layer is also covered by a rerunnable red-team corpus
 (`parachute eval`). It measures the deterministic layer given a *model-proposed*
 action; it does not measure how often a given model is fooled. The safety tests
-were themselves mutation-tested: ten deliberate breakages of the safety logic
-are each caught by the suite.
+were themselves mutation-tested: eighteen deliberate breakages of the safety
+logic are each caught by the suite.
 
 ## Non-guarantees (known gaps — read these)
 
@@ -100,3 +104,13 @@ are each caught by the suite.
    while entering credentials.
 9. **No evaluation against real models yet.** The red-team corpus tests the
    policy, not any model's susceptibility.
+
+9. **Failover widens who sees your screen.** A provider chain sends the same
+   screenshot to the next provider when the first fails. This is documented at
+   `init` and in the README; it is a privacy trade for availability.
+10. **A cut stream is not replayed.** If a reply stops after some actions have
+    already run, those actions are not repeated by another provider; the next
+    step re-observes the screen. Failover therefore only happens before the
+    first chunk of a reply.
+11. **Hotkeys share X11's lack of isolation** (non-guarantee 5): another local
+    process can also grab or synthesise them.

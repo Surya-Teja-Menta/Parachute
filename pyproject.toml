@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "parachute-agent"
-version = "0.1.0"
+version = "0.2.0"
 description = "A safety-first, model-agnostic voice-and-screen computer-use agent. Deterministic fail-closed policy, tamper-evident audit log, a kill switch that actually stops."
 readme = "README.md"
 license = { text = "MIT" }

@@ -1,14 +1,22 @@
-"""The agent loop: observe -> propose -> decide -> (confirm) -> act -> record."""
+"""The agent loop: observe -> propose (streaming) -> decide -> (confirm) -> act -> record.
+
+Latency design: the model's reply is consumed as a stream. Each action is
+validated, policied and executed the moment its closing brace arrives, while the
+model is still writing the next one. The policy sees every action individually,
+so streaming changes *when* an action runs, never *whether* it is allowed.
+"""
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from . import __version__
-from .actions import Action, ActionError, parse_reply, rescale
+from .actions import MAX_BATCH, Action, ActionError, extract_json, parse_action, parse_reply, rescale
+from .actionstream import ActionStream
 from .audit import AuditLog, text_view
 from .backends.base import Backend, BackendError, WindowInfo
 from .confirm import Confirmer, ConfirmRequest
@@ -18,6 +26,7 @@ from .policy import Decision, Policy, Verdict
 from .prompt import SYSTEM_PROMPT, user_turn
 from .providers.base import Provider, ProviderError
 from .redact import redact
+from .settle import wait_stable
 from .stop import StopController
 
 POINTER = ("move", "click", "double_click", "right_click", "drag", "scroll")
@@ -26,8 +35,11 @@ POINTER = ("move", "click", "double_click", "right_click", "drag", "scroll")
 @dataclass
 class AgentConfig:
     max_steps: int = 30
-    settle: float = 0.2
-    frame_max_side: int = 1280
+    settle: float = 1.0  # max seconds to wait for the screen to stop changing after acting (0 = don't wait)
+    settle_interval: float = 0.05
+    frame_max_side: int = 1024
+    frame_format: str = "jpeg"
+    frame_quality: int = 80
     exclude: tuple[str, ...] = ()  # window classes/titles blacked out of every frame
     max_parse_failures: int = 3
     type_chunk: int = 2
@@ -66,6 +78,10 @@ def action_log(a: Action, mode: str) -> dict:
     return d
 
 
+def _ms(a: float, b: float) -> int:
+    return round((b - a) * 1000)
+
+
 class Agent:
     def __init__(
         self,
@@ -86,7 +102,8 @@ class Agent:
         if callable(probe) and policy.cfg.mode != "dry-run":
             stop.add_probe(probe)
         self._actions_run = 0
-        self._img = None
+        self._img = None  # last masked frame, for confirmation crops
+        self._carry = None  # full-size capture left over from the settle wait
 
     # ------------------------------------------------------------------ run
     def run(self, task: str) -> RunResult:
@@ -95,7 +112,7 @@ class Agent:
         a.append(
             "session_start", version=__version__, mode=cfg.mode, scope=list(cfg.scope.apps),
             preapprove=sorted(cfg.preapprove), exclude=list(self.cfg.exclude),
-            task=text_view(task, a.text_mode),
+            provider=getattr(self.provider, "name", None), task=text_view(task, a.text_mode),
         )
         steps = 0
         try:
@@ -117,36 +134,30 @@ class Agent:
             for steps in range(1, self.cfg.max_steps + 1):
                 if self.stop.check():
                     raise _Halt("stopped", self.stop.reason)
-                frame, win = self._observe()
+                ran_before = self._actions_run
+                t0 = time.monotonic()
+                frame, win, cap_ms, enc_ms = self._observe()
                 text = user_turn(task, (frame.width, frame.height), win.label() if win else "(unknown)", feedback, history)
                 feedback = []
-                try:
-                    raw = self.provider.decide(SYSTEM_PROMPT, text, frame.png)
-                except ProviderError as e:
-                    raise _Halt("error", redact(str(e))) from None
-                if self.stop.check():  # the model may have taken seconds to answer
-                    raise _Halt("stopped", self.stop.reason)
-                try:
-                    reply = parse_reply(raw, (frame.width, frame.height))
-                except ActionError as e:
+                finished, bad = self._model_step(task, text, frame, size, feedback, history, steps, (t0, cap_ms, enc_ms))
+                if bad:
                     parse_fail += 1
-                    a.append("bad_reply", error=str(e)[:200])
+                    a.append("bad_reply", error=bad[:200])
                     if parse_fail >= self.cfg.max_parse_failures:
-                        raise _Halt("error", f"model produced {parse_fail} invalid replies in a row") from None
-                    feedback.append(f"Your last reply was invalid ({e}). Reply with one valid JSON object.")
+                        raise _Halt("error", f"model produced {parse_fail} invalid replies in a row")
+                    feedback.append(f"Your last reply was invalid ({bad}). Reply with one valid JSON object.")
                     continue
                 parse_fail = 0
-                a.append("model_reply", step=steps, say=text_view(reply.say, a.text_mode),
-                         actions=[action_log(x, a.text_mode) for x in reply.actions])
-                real = [rescale(x, 1 / frame.scale) for x in reply.actions]
-                real = [self._clamp(x, size) for x in real]
-                history.extend(x.brief() for x in real)
-                finished = self._batch(real, task, feedback)
                 if finished:
-                    raise _Halt("done", reply.say or "model reported the task complete")
+                    raise _Halt("done", "model reported the task complete")
                 if cfg.mode == "dry-run":
                     raise _Halt("dry-run", "dry run: first step evaluated, nothing executed")
-                self._sleep(self.cfg.settle)
+                if self.cfg.settle > 0 and self._actions_run > ran_before:
+                    img, waited, settled = wait_stable(
+                        self.b, self.cfg.settle, self.cfg.settle_interval, self.stop.check, self._sleep
+                    )
+                    self._carry = img
+                    a.append("settle", ms=round(waited * 1000), settled=settled)
             raise _Halt("max_steps", f"stopped after {self.cfg.max_steps} steps")
         except _Halt as h:
             status, reason = h.status, h.reason
@@ -160,60 +171,167 @@ class Agent:
         a.append("session_end", status=status, reason=reason[:200], steps=steps, actions_run=self._actions_run)
         return RunResult(status, steps, self._actions_run, reason, a.head)
 
+    # ------------------------------------------------------------- model step
+    def _model_step(self, task, text, frame, size, feedback, history, step, t_obs) -> tuple[bool, str]:
+        """Stream one model reply, acting on each action as it completes.
+
+        Returns (finished, bad_reply_error). ``bad_reply_error`` is non-empty only when
+        the reply contained no usable action at all.
+        """
+        prov = self.provider
+        t0, cap_ms, enc_ms = t_obs
+        t_req = time.monotonic()
+        stream_fn = getattr(prov, "stream", None)
+        try:
+            chunks = (
+                stream_fn(SYSTEM_PROMPT, text, frame.png, frame.media_type)
+                if stream_fn else iter([prov.decide(SYSTEM_PROMPT, text, frame.png, frame.media_type)])
+            )
+        except ProviderError as e:
+            raise _Halt("error", redact(str(e))) from None
+        astream, full = ActionStream(), []
+        n = 0
+        t_first = t_act = None
+        finished = blocked = False
+        w, h = frame.width, frame.height
+        try:
+            for chunk in chunks:
+                if t_first is None:
+                    t_first = time.monotonic()
+                full.append(chunk)
+                if self.stop.check():  # the model may take seconds; the human may have hit stop
+                    raise _Halt("stopped", self.stop.reason)
+                for d in astream.feed(chunk):
+                    n += 1
+                    if n > MAX_BATCH:
+                        feedback.append(f"At most {MAX_BATCH} actions per reply; the rest were ignored.")
+                        blocked = True
+                        break
+                    try:
+                        act = parse_action(d, (w, h))
+                    except ActionError as e:
+                        self.audit.append("bad_action", error=str(e)[:200])
+                        feedback.append(f"Invalid action ({e}); the rest of that reply was skipped.")
+                        blocked = True
+                        break
+                    act = self._clamp(rescale(act, 1 / frame.scale), size)
+                    if t_act is None:
+                        t_act = time.monotonic()
+                    history.append(act.brief())
+                    self.audit.append("model_action", step=step, action=action_log(act, self.audit.text_mode))
+                    res = self._run_one(act, task, feedback)
+                    if res == "done":
+                        finished = True
+                        break
+                    if res == "blocked":
+                        blocked = True
+                        break
+                if finished or blocked or astream.error:
+                    break
+        except ProviderError as e:
+            if n == 0:
+                raise _Halt("error", redact(str(e))) from None
+            # actions already ran; keep going. The next step re-observes and the failover skips this provider.
+            feedback.append("Your previous reply was cut off; look at the screen again.")
+        finally:
+            close = getattr(chunks, "close", None)
+            if callable(close):
+                close()
+        t_end = time.monotonic()
+        exec_note = {}
+        if getattr(prov, "last_used", None):
+            exec_note["provider"] = prov.last_used
+        self.audit.append(
+            "step_timing", step=step, capture_ms=cap_ms, encode_ms=enc_ms,
+            model_first_chunk_ms=None if t_first is None else _ms(t_req, t_first),
+            model_first_action_ms=None if t_act is None else _ms(t_req, t_act),
+            step_total_ms=_ms(t0, t_end), actions=n, **exec_note,
+        )
+        if finished:
+            return True, ""
+        if blocked:
+            return False, ""
+        if n == 0:
+            try:
+                reply = parse_reply("".join(full), (w, h))
+            except ActionError as e:
+                return False, str(e)
+            if reply.done:
+                return True, ""
+            feedback.append("Your reply had no actions. Return an action, or done when the task is complete.")
+            return False, ""
+        try:  # actions all ran; honour a trailing "done": true
+            obj = extract_json("".join(full))
+            if isinstance(obj, dict) and obj.get("done") is True:
+                return True, ""
+        except ActionError:
+            pass
+        return False, ""
+
     # ------------------------------------------------------------- internals
     def _clamp(self, a: Action, size: tuple[int, int]) -> Action:
-        from dataclasses import replace
-
         def c(v, hi):
             return None if v is None else max(0, min(v, hi - 1))
 
         return replace(a, x=c(a.x, size[0]), y=c(a.y, size[1]), x2=c(a.x2, size[0]), y2=c(a.y2, size[1]))
 
-    def _observe(self) -> tuple[Frame, WindowInfo | None]:
-        img = self.b.screenshot()
+    def _observe(self) -> tuple[Frame, WindowInfo | None, int, int]:
+        t0 = time.monotonic()
+        img, self._carry = (self._carry or self.b.screenshot()), None
         wins = self.b.windows() if self.cfg.exclude else []
         masked_img, n = mask(img, wins, self.cfg.exclude)
+        t1 = time.monotonic()
         self._img = masked_img  # the human sees the same masked view the model does
-        frame = encode(masked_img, self.cfg.frame_max_side, n)
-        self.audit.append("frame", sha256=frame.sha256[:16], size=[frame.width, frame.height], scale=round(frame.scale, 4), masked=n)
+        frame = encode(masked_img, self.cfg.frame_max_side, n, self.cfg.frame_format, self.cfg.frame_quality)
+        t2 = time.monotonic()
+        self.audit.append("frame", sha256=frame.sha256[:16], size=[frame.width, frame.height],
+                          scale=round(frame.scale, 4), masked=n, bytes=len(frame.png), fmt=frame.media_type)
         if self.cfg.keep_frames_dir:
             d = Path(self.cfg.keep_frames_dir)
             d.mkdir(parents=True, exist_ok=True, mode=0o700)
-            p = d / f"{self.audit._seq:05d}.png"
+            ext = "jpg" if frame.media_type == "image/jpeg" else "png"
+            p = d / f"{self.audit._seq:05d}.{ext}"
             p.write_bytes(frame.png)
             p.chmod(0o600)
-        return frame, self.b.active_window()
+        return frame, self.b.active_window(), _ms(t0, t1), _ms(t1, t2)
 
     def _batch(self, actions: list[Action], task: str, feedback: list[str]) -> bool:
-        """Run a batch. Returns True when the model signalled completion."""
-        for i, act in enumerate(actions):
-            if self.stop.check():
-                raise _Halt("stopped", self.stop.reason)
-            if act.kind == "done":
-                self.audit.append("decision", action=action_log(act, self.audit.text_mode), verdict="allow", reasons=["done"])
+        """Run a ready-made list (instant commands). True when a ``done`` was reached."""
+        for act in actions:
+            res = self._run_one(act, task, feedback)
+            if res == "done":
                 return True
-            win = self._target_window(act)
-            d = self.policy.decide(act, win, task)
-            self.audit.append(
-                "decision", action=action_log(act, self.audit.text_mode), verdict=d.verdict.value,
-                level=d.risk.level.name, tags=sorted(d.risk.tags), origin=d.origin, reasons=list(d.reasons),
-                window=win.label()[:120] if win else None,
-            )
-            skipped = len(actions) - i - 1
-            tail = f" ({skipped} later action(s) skipped)" if skipped else ""
-            if d.stop_run:
-                raise _Halt("denied", "; ".join(d.reasons))
-            if d.verdict is Verdict.DENY:
-                feedback.append(f"REFUSED {act.brief()}: {'; '.join(d.reasons)}{tail}")
+            if res == "blocked":
                 return False
-            if self.policy.cfg.mode == "dry-run":
-                continue
-            if d.verdict is Verdict.CONFIRM and not self._confirmed(act, d, win):
-                feedback.append(f"DECLINED by user: {act.brief()}{tail}")
-                return False
-            self._perform(act)
-            self._actions_run += 1
         return False
+
+    def _run_one(self, act: Action, task: str, feedback: list[str]) -> str:
+        """Decide and (if allowed) execute one action. Returns "ok" | "blocked" | "done"."""
+        if self.stop.check():
+            raise _Halt("stopped", self.stop.reason)
+        if act.kind == "done":
+            self.audit.append("decision", action=action_log(act, self.audit.text_mode), verdict="allow", reasons=["done"])
+            return "done"
+        win = self._target_window(act)
+        d = self.policy.decide(act, win, task)
+        self.audit.append(
+            "decision", action=action_log(act, self.audit.text_mode), verdict=d.verdict.value,
+            level=d.risk.level.name, tags=sorted(d.risk.tags), origin=d.origin, reasons=list(d.reasons),
+            window=win.label()[:120] if win else None,
+        )
+        if d.stop_run:
+            raise _Halt("denied", "; ".join(d.reasons))
+        if d.verdict is Verdict.DENY:
+            feedback.append(f"REFUSED {act.brief()}: {'; '.join(d.reasons)} (remaining actions in this reply were skipped)")
+            return "blocked"
+        if self.policy.cfg.mode == "dry-run":
+            return "ok"
+        if d.verdict is Verdict.CONFIRM and not self._confirmed(act, d, win):
+            feedback.append(f"DECLINED by user: {act.brief()} (remaining actions in this reply were skipped)")
+            return "blocked"
+        self._perform(act)
+        self._actions_run += 1
+        return "ok"
 
     def _target_window(self, a: Action) -> WindowInfo | None:
         """The window this action will land in: under the pointer for pointer actions,
@@ -270,3 +388,6 @@ class Agent:
         except BackendError as e:
             self.audit.append("exec", action=a.brief(), ok=False, error=str(e)[:200])
             raise
+
+
+__all__ = ["Agent", "AgentConfig", "RunResult", "action_log", "json"]
