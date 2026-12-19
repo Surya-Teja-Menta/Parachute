@@ -180,7 +180,7 @@ Full model, with every guarantee mapped to a test and every known gap listed:
 
 Everything below is reproducible: `pip install -e ".[dev]" && pytest && parachute eval`.
 
-* **99 tests**, 26 of them end to end against a real X server (Xvfb): the agent
+* **155 tests**, 30 of them end to end against a real X server (Xvfb): the agent
   drives a real X11 application that logs every event it receives, and the tests
   assert on *what the application received*.
 * **Policy red-team corpus:** `parachute eval` scores 107 cases across 10
