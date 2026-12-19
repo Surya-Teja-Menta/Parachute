@@ -292,3 +292,19 @@ def test_daemon_ignores_a_second_trigger_while_busy(monkeypatch):
     th.join(5)
     d.close()
     assert any("already working" in m for m in msgs)
+
+
+@pytest.mark.x11
+def test_instant_commands_work_with_no_provider_and_no_config(xdisplay, start_app, tmp_path):
+    """The quick start's first step must work before `parachute init`."""
+    start_app()
+    r = run(["scroll down 3", "--live", "--scope", "any"], {"PARACHUTE_HOME": str(tmp_path), "DISPLAY": xdisplay})
+    assert r.returncode == 0, r.stderr + r.stdout
+    assert "instant command" in r.stdout
+
+
+@pytest.mark.x11
+def test_live_run_in_an_unidentifiable_window_refuses_by_default(xdisplay, tmp_path):
+    r = run(["scroll down 3", "--live"], {"PARACHUTE_HOME": str(tmp_path), "DISPLAY": xdisplay})
+    # Xvfb has no window manager, so there is no active window to scope to
+    assert r.returncode == 1 and "cannot tell which window" in r.stderr

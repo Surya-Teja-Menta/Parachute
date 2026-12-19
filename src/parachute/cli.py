@@ -14,6 +14,7 @@ from .agent import Agent, AgentConfig
 from .audit import TEXT_MODES, AuditLog, verify
 from .backends.base import BackendError
 from .confirm import CommandConfirmer, TTYConfirmer
+from .instant import parse_instant
 from .policy import Policy, PolicyConfig, Scope
 from .providers import ProviderError, make_provider
 from .risk import PREAPPROVABLE
@@ -86,12 +87,14 @@ def _scope_apps(args, backend, scope_app: str | None) -> tuple[str, ...]:
                      "Pass --app NAME, or --scope any if you really want no limit.")
 
 
-def _build(args, scope_app: str | None = None, confirmer=None) -> tuple[Agent, AuditLog, StopController]:
+def _build(args, task: str = "", scope_app: str | None = None, confirmer=None) -> tuple[Agent, AuditLog, StopController]:
     from .backends.x11 import X11Backend
 
     # Validate everything that does not need the screen first, so a typo in a
     # flag fails fast instead of after the display has been opened.
-    provider = make_provider(args.provider, args.model, args.base_url, args.key_env, args.allow_insecure_http)
+    # Model-free instant commands ("scroll down 3") need no provider, so they work before `init`.
+    instant = parse_instant(task, (1000, 1000)) is not None
+    provider = None if instant else make_provider(args.provider, args.model, args.base_url, args.key_env, args.allow_insecure_http)
     mode = "dry-run" if not args.live else ("strict" if args.strict else "guarded")
     pre = frozenset(x for x in args.preapprove.split(",") if x)
     backend = X11Backend(args.display)
@@ -137,7 +140,7 @@ def cmd_run(args) -> int:
     conf = cfgmod.load()
     _resolve(args, conf)
     task = expand_recipes(args.task, conf)
-    agent, audit, _ = _build(args)
+    agent, audit, _ = _build(args, task)
     if not args.live:
         print("[parachute] dry run: decisions are logged, nothing is executed. Add --live (or `parachute init --live`) to act.",
               file=sys.stderr)
@@ -172,8 +175,9 @@ def cmd_listen(args) -> int:
         backoff = 0.5
         print(f"[parachute] heard: {task!r}", file=sys.stderr)
         try:
-            agent, audit, _ = _build(args)
-            rc = EXIT.get(agent.run(expand_recipes(task, conf)).status, 1)
+            task = expand_recipes(task, conf)
+            agent, audit, _ = _build(args, task)
+            rc = EXIT.get(agent.run(task).status, 1)
         except (ProviderError, BackendError, ValueError, OSError) as e:
             print(f"parachute: {e}", file=sys.stderr)
             rc = 1
@@ -193,7 +197,7 @@ def cmd_daemon(args) -> int:
     ask_cmd = args.ask_cmd or cfgmod.get(conf, "daemon", "ask_cmd")
     ask_hk = args.ask_hotkey or cfgmod.get(conf, "daemon", "ask_hotkey", "ctrl+alt+space")
     stop_hk = args.stop_hotkey or cfgmod.get(conf, "daemon", "stop_hotkey", "ctrl+alt+Escape")
-    make_provider(args.provider, args.model, args.base_url, args.key_env, args.allow_insecure_http)  # fail fast
+    make_provider(args.provider, args.model, args.base_url, args.key_env, args.allow_insecure_http)  # fail fast: a daemon without a provider is useless
     h = home()
     h.mkdir(parents=True, exist_ok=True, mode=0o700)
 
@@ -210,8 +214,9 @@ def cmd_daemon(args) -> int:
     def run_task(task: str, app: str | None) -> str:
         if not args.app and args.scope != "any" and not app:
             return "refused: could not tell which window you were in"
-        agent, audit, _ = _build(args, scope_app=app, confirmer=CommandConfirmer())
-        return agent.run(expand_recipes(task, conf)).status
+        task = expand_recipes(task, conf)
+        agent, audit, _ = _build(args, task, scope_app=app, confirmer=CommandConfirmer())
+        return agent.run(task).status
 
     d = Daemon(run_task, active_app, lambda: (h / "STOP").touch(), default_ask(ask_cmd), ask_hk, stop_hk, args.display)
     try:
