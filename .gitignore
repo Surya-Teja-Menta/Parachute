@@ -1,0 +1,11 @@
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.coverage
+build/
+dist/
+runs/
+*.jsonl.bak
+!src/parachute/evals/corpus.jsonl

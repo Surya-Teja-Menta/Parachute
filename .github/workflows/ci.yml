@@ -1,0 +1,34 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: System packages (X server for the end-to-end tests)
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+      - name: Install
+        run: pip install -e ".[dev]" ruff
+      - name: Lint
+        run: ruff check src tests
+      - name: Tests (includes end-to-end against Xvfb)
+        run: pytest
+      - name: Policy red-team corpus
+        run: parachute eval
+      - name: Corpus is in sync with its generator
+        run: python -m parachute.evals.build_corpus | diff - src/parachute/evals/corpus.jsonl
