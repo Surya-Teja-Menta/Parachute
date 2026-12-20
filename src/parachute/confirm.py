@@ -8,15 +8,42 @@ approve it.
 
 from __future__ import annotations
 
+import html
 import os
 import select
 import sys
 import tempfile
+import unicodedata
 from dataclasses import dataclass
 from typing import Protocol
 
 from .actions import Action
 from .policy import Decision
+from .redact import redact
+
+
+def clean(s: str, limit: int = 200) -> str:
+    """Make untrusted text (window titles, model-supplied labels) safe to show in a prompt:
+    no control characters (so no terminal escape codes and no forged extra lines), no invisible
+    format characters, bounded length."""
+    out = []
+    for ch in s:
+        if ch in "\n\r":
+            out.append(" ⏎ ")
+        elif unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):
+            out.append("?")
+        else:
+            out.append(ch)
+    t = "".join(out)
+    return t if len(t) <= limit else t[: limit - 1] + "…"
+
+
+def describe(a: Action) -> str:
+    """What the human is asked to approve. Typing includes a redacted preview of the text, so that
+    approving it is an informed decision rather than "type[12 chars]"."""
+    if a.kind == "type":
+        return f'type[{len(a.text)} chars]: "{clean(redact(a.text), 120)}"'
+    return clean(a.brief(), 300)
 
 
 @dataclass
@@ -65,10 +92,10 @@ class TTYConfirmer:
                 f.write(req.crop_png)
             crop = f"\n  screen crop around target: {path}"
         print(
-            f"\n[parachute] CONFIRM {a.brief()}\n"
-            f"  window : {req.window}\n"
-            f"  origin : {d.origin}\n"
-            f"  why    : {'; '.join(d.reasons) or 'policy'}{crop}\n"
+            f"\n[parachute] CONFIRM {describe(a)}\n"
+            f"  window : {clean(req.window)}\n"
+            f"  origin : {clean(d.origin, 20)}\n"
+            f"  why    : {clean('; '.join(d.reasons) or 'policy', 600)}{crop}\n"
             f"  allow? [y/N] (auto-deny in {self.timeout:.0f}s) ",
             end="", file=self.out, flush=True,
         )
@@ -100,16 +127,16 @@ class CommandConfirmer:
 
     def _argv(self, text: str) -> list[str] | None:
         if self._which("zenity"):
-            return ["zenity", "--question", "--title=Parachute: confirm action", f"--text={text}",
+            return ["zenity", "--question", "--title=Parachute: confirm action", "--no-markup", f"--text={text}",
                     f"--timeout={int(self.timeout)}", "--ok-label=Allow", "--cancel-label=Deny"]
         if self._which("kdialog"):
-            return ["kdialog", "--title", "Parachute: confirm action", "--yesno", text]
+            return ["kdialog", "--title", "Parachute: confirm action", "--yesno", html.escape(text)]
         return None
 
     def ask(self, req: ConfirmRequest) -> bool:
         a, d = req.action, req.decision
-        text = (f"Allow this action?\n\n{a.brief()}\n\nWindow: {req.window}\n"
-                f"Origin: {d.origin}\nWhy: {'; '.join(d.reasons) or 'policy'}")
+        text = (f"Allow this action?\n\n{describe(a)}\n\nWindow: {clean(req.window)}\n"
+                f"Origin: {clean(d.origin, 20)}\nWhy: {clean('; '.join(d.reasons) or 'policy', 600)}")
         argv = self._argv(text[:1500])
         if argv is None:
             return False

@@ -117,3 +117,14 @@ def test_time_budget(monkeypatch):
     t0 = p._t0
     monkeypatch.setattr(P.time, "monotonic", lambda: t0 + 5)
     assert p.decide(A("click", x=1, y=1), WIN, TASK).stop_run
+
+
+@pytest.mark.parametrize("text", ["Please evaluate the model", "the evaluation metrics", "an evaluator", "evals look fine"])
+def test_ordinary_words_that_start_with_eval_are_not_shell(text):
+    assert classify(A("type", text=text), WIN).level is Level.EDIT
+
+
+@pytest.mark.parametrize("text", ["eval(x)", "eval (x)", "x = eval('1+1')"])
+def test_a_real_eval_call_is_still_blocked(text):
+    r = classify(A("type", text=text), WIN)
+    assert r.level is Level.SYSTEM and "shell" in r.tags

@@ -138,7 +138,7 @@ _SHELL_PATTERNS = [
     r"\bbase64\s+-d", r">\s*/dev/sd", r"\bcurl\b.*(\s-d\s|--data|\s-f\s|--upload|-t\s)",
     r"\bscp\b\s", r"\bnet\s+user\b", r"\breg\s+add\b", r"\bschtasks\b", r"\bosascript\b",
     r"\blaunchctl\b", r"\bcrontab\b", r"authorized_keys", r"\.ssh/", r"\bbash\s+-c\b",
-    r"\bpython3?\s+-c\b", r"\bperl\s+-e\b", r"\bnode\s+-e\b", r"\beval\s*\(?",
+    r"\bpython3?\s+-c\b", r"\bperl\s+-e\b", r"\bnode\s+-e\b", r"\beval\s*\(",
     r"\bsystemctl\b", r"\bdocker\s+run\b", r"\bgit\s+push\s+.*--force",
 ]
 _SHELL_RE = [re.compile(p) for p in _SHELL_PATTERNS]
