@@ -27,6 +27,7 @@ def clean(s: str, limit: int = 200) -> str:
     no control characters (so no terminal escape codes and no forged extra lines), no invisible
     format characters, bounded length."""
     out = []
+    s = str(s)
     for ch in s:
         if ch in "\n\r":
             out.append(" ⏎ ")
