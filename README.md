@@ -221,4 +221,4 @@ docs/               CRITIQUE.md, THREAT_MODEL.md, PUBLISHING.md
 
 ## License
 
-MIT. Not affiliated with OpenAI, Anthropic or the authors of Freefall or Opensky.
+MIT
