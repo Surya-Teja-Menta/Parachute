@@ -1,6 +1,9 @@
 import json
 import os
 import stat
+import sys
+
+import pytest
 
 from parachute.audit import AuditLog, text_view, verify
 
@@ -63,6 +66,7 @@ def test_redacted_mode_scrubs_secrets(tmp_path):
     assert "sk-abc" not in v["text"] and "[redacted]" in v["text"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits do not exist on Windows; the file sits in the user profile, which is private by its ACL")
 def test_file_and_dir_permissions(tmp_path):
     a = mk(tmp_path)
     a.append("x")

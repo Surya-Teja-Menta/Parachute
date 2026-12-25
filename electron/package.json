@@ -1,0 +1,30 @@
+{
+  "name": "parachute-tray",
+  "productName": "Parachute",
+  "version": "0.3.0",
+  "description": "Tray app for Parachute: start voice mode, stop everything, open the logs.",
+  "main": "main.js",
+  "author": "Surya Teja Menta",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/*.test.js\"",
+    "dist": "electron-builder"
+  },
+  "dependencies": {
+    "parachute-agent": "file:../npm"
+  },
+  "devDependencies": {
+    "electron": "^33.0.0",
+    "electron-builder": "^25.0.0"
+  },
+  "build": {
+    "appId": "in.co.suryatejamenta.parachute",
+    "productName": "Parachute",
+    "files": ["main.js", "lib/**", "assets/**", "package.json"],
+    "asarUnpack": ["node_modules/parachute-agent/**"],
+    "win": { "target": ["nsis", "zip"], "icon": "assets/icon.png" },
+    "mac": { "target": ["dmg", "zip"], "icon": "assets/icon.png", "category": "public.app-category.utilities" },
+    "linux": { "target": ["AppImage", "deb"], "icon": "assets/icon.png", "category": "Utility" }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "name": "parachute-agent",
+  "version": "0.3.0",
+  "description": "Parachute: a computer-use agent for Linux, Windows and macOS with a fail-closed policy, an audit log and a real kill switch. Installs its own private Python environment.",
+  "bin": {
+    "parachute": "bin/parachute.js"
+  },
+  "files": [
+    "bin",
+    "lib",
+    "scripts",
+    "README.md"
+  ],
+  "scripts": {
+    "postinstall": "node scripts/postinstall.js",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "computer-use",
+    "agent",
+    "automation",
+    "voice",
+    "safety",
+    "cli"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Surya-Teja-Menta/Parachute.git",
+    "directory": "npm"
+  },
+  "license": "MIT"
+}

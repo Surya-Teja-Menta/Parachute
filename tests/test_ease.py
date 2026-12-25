@@ -28,10 +28,13 @@ def run(args, env=None, **kw):
 
 # ---- config ---------------------------------------------------------------
 def test_config_roundtrip_and_permissions(tmp_path):
+    posix = sys.platform != "win32"
     data = {"provider": {"chain": "anthropic=m1,ollama=m2"}, "defaults": {"live": True, "app": ["a b", 'q"x']},
             "recipes": {"weekly": 'open "report" \\ done'}}
     p = config.save(data, tmp_path / "c.toml")
-    assert config.load(p) == data and (p.stat().st_mode & 0o777) == 0o600
+    assert config.load(p) == data
+    if posix:
+        assert (p.stat().st_mode & 0o777) == 0o600
 
 
 @pytest.mark.parametrize("body,msg", [
@@ -274,7 +277,7 @@ def test_daemon_ignores_a_second_trigger_while_busy(monkeypatch):
     # unit-level: no X needed
     import parachute.daemon as dm
 
-    monkeypatch.setattr(dm, "HotkeyListener", lambda *a, **k: SimpleNamespace(start=lambda: None, close=lambda: None))
+    monkeypatch.setattr(dm, "make_listener", lambda *a, **k: SimpleNamespace(start=lambda: None, close=lambda: None))
     msgs, gate = [], threading.Event()
 
     def slow(task, app):

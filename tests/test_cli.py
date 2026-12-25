@@ -127,6 +127,8 @@ def test_stt_failures_do_not_leak(tmp_path):
 def test_bad_scripted_file_and_missing_display_are_clean_errors(tmp_path):
     r = run(["run", "x", "--provider", "scripted:/nonexistent.json"], env={"PARACHUTE_HOME": str(tmp_path)})
     assert r.returncode == 1 and "Traceback" not in r.stderr and "cannot read scripted" in r.stderr
+    if sys.platform in ("win32", "darwin"):
+        return  # no X display to be missing on these systems
     (tmp_path / "ok.json").write_text("[]")
     r = run(["run", "x", "--provider", f"scripted:{tmp_path / 'ok.json'}", "--display", ":9999"], env={"PARACHUTE_HOME": str(tmp_path)})
     assert r.returncode == 1 and "Traceback" not in r.stderr and "cannot open X display" in r.stderr

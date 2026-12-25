@@ -13,6 +13,7 @@ import os
 import select
 import sys
 import tempfile
+import threading
 import unicodedata
 from dataclasses import dataclass
 from typing import Protocol
@@ -100,14 +101,26 @@ class TTYConfirmer:
             f"  allow? [y/N] (auto-deny in {self.timeout:.0f}s) ",
             end="", file=self.out, flush=True,
         )
+        line = self._read_line()
+        if line is None:
+            print("timeout -> denied", file=self.out)
+            return False
+        return line.strip().lower() in ("y", "yes")
+
+    def _read_line(self) -> str | None:
+        """One line from the input, or None after the timeout. select() cannot watch a console on
+        Windows, so there the read happens on a helper thread."""
+        if sys.platform == "win32":
+            box: list[str] = []
+            t = threading.Thread(target=lambda: box.append(self.inp.readline()), daemon=True)
+            t.start()
+            t.join(self.timeout)
+            return box[0] if box else None
         try:
             ready, _, _ = select.select([self.inp], [], [], self.timeout)
         except (ValueError, OSError):
-            return False
-        if not ready:
-            print("timeout -> denied", file=self.out)
-            return False
-        return self.inp.readline().strip().lower() in ("y", "yes")
+            return ""
+        return self.inp.readline() if ready else None
 
 
 class CommandConfirmer:
@@ -127,6 +140,15 @@ class CommandConfirmer:
         self._which = which or shutil.which
 
     def _argv(self, text: str) -> list[str] | None:
+        if sys.platform == "win32" and self._which("powershell"):  # the prompt travels in an environment variable, never inside the script text
+            return ["powershell", "-NoProfile", "-Command",
+                    "Add-Type -AssemblyName System.Windows.Forms; "
+                    "$r = [System.Windows.Forms.MessageBox]::Show($env:PARACHUTE_PROMPT, 'Parachute: confirm action', "
+                    "'YesNo', 'Warning', 'Button2', 'DefaultDesktopOnly'); if ($r -eq 'Yes') { exit 0 } else { exit 1 }"]
+        if sys.platform == "darwin" and self._which("osascript"):
+            return ["osascript", "-e",
+                    'display dialog (system attribute "PARACHUTE_PROMPT") with title "Parachute: confirm action" '
+                    'buttons {"Deny", "Allow"} default button "Deny" cancel button "Deny" with icon caution']
         if self._which("zenity"):
             return ["zenity", "--question", "--title=Parachute: confirm action", "--no-markup", f"--text={text}",
                     f"--timeout={int(self.timeout)}", "--ok-label=Allow", "--cancel-label=Deny"]
@@ -142,7 +164,10 @@ class CommandConfirmer:
         if argv is None:
             return False
         try:
-            r = self._run(argv, timeout=self.timeout + 5, capture_output=True, check=False)
+            r = self._run(argv, timeout=self.timeout + 5, capture_output=True, check=False,
+                          env={**os.environ, "PARACHUTE_PROMPT": text[:1500]})
         except Exception:
             return False
+        if argv[0] == "osascript":
+            return r.returncode == 0 and "Allow" in (getattr(r, "stdout", b"") or b"").decode(errors="ignore")
         return r.returncode == 0

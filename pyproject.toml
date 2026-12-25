@@ -4,25 +4,32 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "parachute-agent"
-version = "0.2.0"
-description = "A safety-first, model-agnostic voice-and-screen computer-use agent. Deterministic fail-closed policy, tamper-evident audit log, a kill switch that actually stops."
+version = "0.3.0"
+description = "A computer-use agent for Linux, Windows and macOS with a fail-closed policy, a tamper-evident audit log and a kill switch that stops. Any model, voice or text."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
 authors = [{ name = "Parachute contributors" }]
-keywords = ["computer-use", "agent", "safety", "prompt-injection", "automation"]
+keywords = ["computer-use", "agent", "safety", "prompt-injection", "automation", "voice", "windows", "macos", "linux"]
 classifiers = [
   "License :: OSI Approved :: MIT License",
   "Operating System :: POSIX :: Linux",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: MacOS",
   "Programming Language :: Python :: 3",
   "Topic :: Security",
 ]
 # Runtime dependency surface is deliberately tiny: this tool injects input into
 # your computer. Providers use only the standard library (urllib).
-dependencies = ["pillow>=10"]
+dependencies = [
+  "pillow>=10",
+  "python-xlib>=0.33; sys_platform == 'linux'",
+  "pyobjc-framework-Quartz>=10; sys_platform == 'darwin'",
+]
 
 [project.optional-dependencies]
-x11 = ["python-xlib>=0.33"]
+x11 = ["python-xlib>=0.33"]  # kept so old install lines still work
+voice = ["faster-whisper>=1.0", "sounddevice>=0.4", "numpy>=1.24"]
 dev = ["pytest>=8", "python-xlib>=0.33"]
 
 [project.scripts]

@@ -76,8 +76,8 @@ problems below are real despite that.
 
 | Problem | Parachute's answer | Where it is tested |
 |---------|--------------------|--------------------|
-| S1/F7 closed or complex | ~2,500 lines of Python, 1 runtime dependency (Pillow), providers on the standard library only, any OpenAI-compatible or Anthropic endpoint, local models supported | `tests/test_providers.py` |
-| S2/F8 access, install | `pip install`; Linux/X11 today; no subscription; a backend is one small interface | `src/parachute/backends/base.py` |
+| S1/F7 closed or complex | under 5,000 lines of Python, 1 runtime dependency on every platform (Pillow) plus a small platform one, providers on the standard library only, any OpenAI-compatible or Anthropic endpoint, local models supported | `tests/test_providers.py` |
+| S2/F8 access, install | pip, npm or a tray app; Linux, Windows and macOS (experimental); no subscription; a backend is one small interface | `src/parachute/backends/base.py` |
 | S3 mic always counted | Speech is push-to-talk through an external command; nothing listens unless you invoke it | `tests/test_cli.py::test_listen_*` |
 | S4/F2 whole-screen scope | `--app` scope; actions outside it need approval; `--exclude` blacks out windows (e.g. a password manager) in every frame, whole rectangle, regardless of stacking | e2e: mask, scope tests |
 | **new** pointer actions judged by the wrong window | Pointer actions are judged by the window under the click, not the keyboard-focus window. This was a real bug found by Parachute's own e2e test while building it | `test_pointer_actions_are_judged_by_the_window_under_the_click_not_the_focus` |
@@ -98,7 +98,7 @@ problems below are real despite that.
   per step. It cuts round trips with batching (up to 5 actions per reply),
   model-free instant commands and frame downscaling, but it will not match a
   vendor's realtime stack.
-* **One backend.** Linux/X11 is tested. macOS and Windows need a backend.
+* **Backends.** Linux/X11 and Windows are tested; macOS is written but untested on real hardware.
   Wayland is unsupported by design (compositors block synthetic input).
 * **No accessibility tree.** Targets are identified by the model's label, which
   is untrusted. A hijacked model can omit the label and click Send's pixels

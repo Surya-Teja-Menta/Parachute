@@ -7,11 +7,12 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -20,15 +21,39 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # setup-python, "Cache upgrade to 6.3.0" commit
         with:
           python-version: ${{ matrix.python }}
-      - name: System packages (X server for the end-to-end tests)
+      - name: X server for the end-to-end tests
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y xvfb
       - name: Install
         run: pip install -e ".[dev]" ruff
       - name: Lint
         run: ruff check src tests
-      - name: Tests (includes end-to-end against Xvfb)
+      - name: Tests
         run: pytest
       - name: Policy red-team corpus
         run: parachute eval
       - name: Corpus is in sync with its generator
+        if: runner.os == 'Linux'
         run: python -m parachute.evals.build_corpus | diff - src/parachute/evals/corpus.jsonl
+  node:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: npm launcher tests
+        working-directory: npm
+        run: npm test
+      - name: Electron tray tests and syntax check
+        working-directory: electron
+        run: |
+          node --test "test/*.test.js"
+          node --check main.js

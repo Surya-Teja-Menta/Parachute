@@ -9,6 +9,7 @@ error ends that run, is reported, and the daemon keeps listening.
 
 from __future__ import annotations
 
+import os
 import queue
 import shutil
 import subprocess
@@ -17,7 +18,7 @@ import threading
 from collections.abc import Callable
 from typing import Any
 
-from .hotkeys import HotkeyListener
+from .hotkeys_win import make_listener
 
 
 def default_ask(ask_cmd: str | None = None) -> Callable[[], str | None]:
@@ -29,6 +30,13 @@ def default_ask(ask_cmd: str | None = None) -> Callable[[], str | None]:
             import shlex
 
             argv = shlex.split(ask_cmd)
+        elif sys.platform == "win32":
+            argv = ["powershell", "-NoProfile", "-Command",
+                    "Add-Type -AssemblyName Microsoft.VisualBasic; "
+                    "[Microsoft.VisualBasic.Interaction]::InputBox('What should I do in this window?','Parachute')"]
+        elif sys.platform == "darwin":
+            argv = ["osascript", "-e",
+                    'text returned of (display dialog "What should I do in this window?" default answer "" with title "Parachute")']
         elif shutil.which("zenity"):
             argv = ["zenity", "--entry", "--title=Parachute", "--text=What should I do in this window?"]
         elif shutil.which("kdialog"):
@@ -50,8 +58,30 @@ def default_ask(ask_cmd: str | None = None) -> Callable[[], str | None]:
     return ask
 
 
+def voice_ask(transcriber, report: Callable[[str], None]) -> Callable[[], str | None]:
+    """Ask by voice: the hotkey starts listening, silence ends it. Nothing is heard between hotkeys."""
+
+    def ask() -> str | None:
+        try:
+            heard = transcriber.listen().strip()
+        except Exception as e:  # missing model, no microphone: say so instead of dying
+            report(f"could not listen: {type(e).__name__}: {str(e)[:150]}")
+            return None
+        if heard:
+            report(f"heard: {heard}")
+        return heard or None
+
+    return ask
+
+
 def notify(msg: str) -> None:
     print(f"[parachute] {msg}", file=sys.stderr, flush=True)
+    if sys.platform == "darwin" and shutil.which("osascript"):
+        try:
+            subprocess.run(["osascript", "-e", 'display notification (system attribute "PARACHUTE_MSG") with title "Parachute"'],
+                           env={**os.environ, "PARACHUTE_MSG": msg[:200]}, timeout=5, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     if shutil.which("notify-send"):
         try:
             subprocess.run(["notify-send", "Parachute", msg[:200]], timeout=5, check=False)
@@ -76,7 +106,7 @@ class Daemon:
         self._q: queue.Queue[str] = queue.Queue()
         self._busy = threading.Event()
         self._quit = threading.Event()
-        self.listener = HotkeyListener({ask_hotkey: lambda: self._q.put("ask"), stop_hotkey: self._on_stop}, display)
+        self.listener = make_listener({ask_hotkey: lambda: self._q.put("ask"), stop_hotkey: self._on_stop}, display)
         self.runs = 0
 
     def _on_stop(self) -> None:

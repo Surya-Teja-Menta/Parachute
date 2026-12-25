@@ -88,7 +88,7 @@ def _scope_apps(args, backend, scope_app: str | None) -> tuple[str, ...]:
 
 
 def _build(args, task: str = "", scope_app: str | None = None, confirmer=None) -> tuple[Agent, AuditLog, StopController]:
-    from .backends.x11 import X11Backend
+    from .backends import open_backend
 
     # Validate everything that does not need the screen first, so a typo in a
     # flag fails fast instead of after the display has been opened.
@@ -97,7 +97,7 @@ def _build(args, task: str = "", scope_app: str | None = None, confirmer=None) -
     provider = None if instant else make_provider(args.provider, args.model, args.base_url, args.key_env, args.allow_insecure_http)
     mode = "dry-run" if not args.live else ("strict" if args.strict else "guarded")
     pre = frozenset(x for x in args.preapprove.split(",") if x)
-    backend = X11Backend(args.display)
+    backend = open_backend(args.display)
     try:
         apps = _scope_apps(args, backend, scope_app)
         cfg = PolicyConfig(mode=mode, preapprove=pre, scope=Scope(apps),
@@ -153,11 +153,11 @@ def cmd_run(args) -> int:
 
 
 def cmd_listen(args) -> int:
-    from .stt import CommandTranscriber
+    from .stt import make_transcriber
 
     conf = cfgmod.load()
     _resolve(args, conf)
-    stt = CommandTranscriber(args.stt_cmd)
+    stt = make_transcriber(args.stt or args.stt_cmd or "local")
     rc, backoff = 0, 0.5
     while True:
         try:
@@ -202,9 +202,9 @@ def cmd_daemon(args) -> int:
     h.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def active_app() -> str | None:
-        from .backends.x11 import X11Backend
+        from .backends import open_backend
 
-        b = X11Backend(args.display)
+        b = open_backend(args.display)
         try:
             w = b.active_window()
             return w.wm_class if w and w.wm_class else None
@@ -218,7 +218,14 @@ def cmd_daemon(args) -> int:
         agent, audit, _ = _build(args, task, scope_app=app, confirmer=CommandConfirmer())
         return agent.run(task).status
 
-    d = Daemon(run_task, active_app, lambda: (h / "STOP").touch(), default_ask(ask_cmd), ask_hk, stop_hk, args.display)
+    if args.voice:
+        from .daemon import voice_ask
+        from .stt import make_transcriber
+
+        ask = voice_ask(make_transcriber(args.voice, notify), notify)
+    else:
+        ask = default_ask(ask_cmd)
+    d = Daemon(run_task, active_app, lambda: (h / "STOP").touch(), ask, ask_hk, stop_hk, args.display)
     try:
         d.start()
     except HotkeyError as e:
@@ -298,14 +305,13 @@ def cmd_recipe(args) -> int:
 
 
 def cmd_bench(args) -> int:
+    from .backends import open_backend, platform_name
     from .backends.mock import MockBackend
     from .bench import run_bench
 
-    if args.display or os.environ.get("DISPLAY"):
-        from .backends.x11 import X11Backend
-
-        b = X11Backend(args.display)
-        print("backend: real X11 display (capture and encode are real)")
+    if args.display or os.environ.get("DISPLAY") or platform_name() != "x11":
+        b = open_backend(args.display)
+        print(f"backend: real {platform_name()} screen (capture and encode are real)")
     else:
         b = MockBackend()
         print("backend: mock (no display); capture cost is not representative")
@@ -329,18 +335,20 @@ def cmd_audit_verify(args) -> int:
 
 def cmd_doctor(args) -> int:
     rows = []
+    label = "backend"
     rows.append(("python", sys.version.split()[0], True))
     try:
-        from .backends.x11 import X11Backend
+        from .backends import open_backend, platform_name
 
-        b = X11Backend(args.display)
-        rows.append(("X11 + XTEST", f"{b.screen_size()[0]}x{b.screen_size()[1]}", True))
+        label = {"x11": "X11 + XTEST", "windows": "Windows (user32)", "macos": "macOS (Quartz)"}[platform_name()]
+        b = open_backend(args.display)
+        rows.append((label, f"{b.screen_size()[0]}x{b.screen_size()[1]}", True))
         w = b.active_window()
         rows.append(("active window", w.label() if w else "none (no window manager?)", w is not None))
         b.close()
     except Exception as e:
-        rows.append(("X11 + XTEST", str(e), False))
-    if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        rows.append((label, str(e), False))
+    if sys.platform not in ("win32", "darwin") and os.environ.get("XDG_SESSION_TYPE") == "wayland":
         rows.append(("session", "Wayland: synthetic input is blocked by design; use an X11 session", False))
     for name, val, ok in rows:
         print(f"{'ok  ' if ok else 'FAIL'} {name}: {val}")
@@ -353,7 +361,17 @@ def cmd_eval(args) -> int:
     return run(args.corpus)
 
 
+def _harden_streams(*streams) -> None:
+    """A window title with an emoji or a zero-width space must not crash printing on a legacy Windows console."""
+    for s in streams or (sys.stdout, sys.stderr):
+        try:
+            s.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _harden_streams()
     ap = argparse.ArgumentParser(prog="parachute", description=__doc__)
     ap.add_argument("--version", action="version", version=f"parachute {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="COMMAND")
@@ -366,7 +384,9 @@ def main(argv: list[str] | None = None) -> int:
     dm = sub.add_parser("daemon", help="always-on: global hotkey asks for a task, another stops it")
     dm.add_argument("--ask-hotkey")
     dm.add_argument("--stop-hotkey")
-    dm.add_argument("--ask-cmd", help="command that prints the task on stdout (default: zenity/kdialog)")
+    dm.add_argument("--ask-cmd", help="command that prints the task on stdout (default: the system input dialog)")
+    dm.add_argument("--voice", nargs="?", const="local", metavar="SPEC",
+                    help="speak the task instead of typing it: local, local:MODEL, or a command that prints the transcript")
     _add_run_flags(dm)
     dm.set_defaults(fn=cmd_daemon)
 
@@ -396,8 +416,9 @@ def main(argv: list[str] | None = None) -> int:
     bn.add_argument("--frame-format", choices=("jpeg", "png"), default="jpeg")
     bn.set_defaults(fn=cmd_bench)
 
-    li = sub.add_parser("listen", help="push-to-talk loop: run --stt-cmd, treat its first stdout line as the task")
-    li.add_argument("--stt-cmd", required=True)
+    li = sub.add_parser("listen", help="voice loop: listen, transcribe, run the task. Default is on-device speech (--stt local)")
+    li.add_argument("--stt", help="local, local:MODEL (faster-whisper model name), or a command that prints the transcript")
+    li.add_argument("--stt-cmd", help="same as --stt with a command")
     li.add_argument("--once", action="store_true")
     _add_run_flags(li)
     li.set_defaults(fn=cmd_listen)

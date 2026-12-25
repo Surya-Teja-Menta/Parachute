@@ -9,3 +9,9 @@ dist/
 runs/
 *.jsonl.bak
 !src/parachute/evals/corpus.jsonl
+
+.venv/
+node_modules/
+npm/.venv/
+electron/dist/
+*.tgz
